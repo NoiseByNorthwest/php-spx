@@ -7,31 +7,31 @@
 [![License][:badge-license:]][:link-license:]
 
 
-<a href="https://www.buymeacoffee.com/noisebynw" target="_blank"><img src="https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png" alt="Buy Me A Coffee" style="height: 41px !important;width: 174px !important;box-shadow: 0px 3px 2px 0px rgba(190, 190, 190, 0.5) !important;-webkit-box-shadow: 0px 3px 2px 0px rgba(190, 190, 190, 0.5) !important;" ></a>
+<a href="https://www.buymeacoffee.com/noisebynw" target="_blank"><img src="https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png" alt="Buy Me A Coffee" width="174" ></a>
 
 
-[Click here for a live demo of the analysis screen](https://noisebynorthwest.github.io/php-spx/demo/report.html?key=spx-full-20191229_175636-06d2fe5ee423-3795-233665123)
+[Click here for a live demo of the analysis screen](https://noisebynorthwest.github.io/php-spx/demo/report.html?key=demo)
 
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as.apng)
+![Web request profiling](doc/web-ui/web-request-profiling.gif)
 
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/43e3ffe185a1dcec70e7c8ced36acfdf316bae65/php-spx/doc/fp1.gif)
+![Command line live flat profile](doc/fp-live.gif)
 
 SPX, which stands for _Seamless Profiling eXperience_, is just another profiling extension for PHP.
 It differentiates itself from other similar extensions as being:
 - totally free and confined to your infrastructure (i.e. no data leaks to a SaaS).
-- very simple to use: just set an environment variable (command line) or switch on a radio button (web request) to profile your script. Thus, you are free of:
+- very simple to use: just set an environment variable (command line) or switch on a toggle (web request) to profile your script. Thus, you are free of:
   - manually instrumenting your code (Ctrl-C a long-running command line script is even supported).
   - using a dedicated browser extension or command line launcher.
 - [multi-metric](#available-metrics) capable: 22 are currently supported (various time & memory metrics, included files, objects in use, I/O...).
-- able to collect data without losing context. For example XHProf (and potentially its forks) aggregates data per caller / callee pairs, which implies the loss of the full call stack and forbids timeline or Flame Graph based analysis.
+- able to collect data without losing context. For example XHProf (and potentially its forks) aggregates data per caller / callee pairs, which implies the loss of the full call stack and forbids timeline or flame graph based analysis.
 - low-overhead: roughly half the overhead of [XHProf](https://www.php.net/manual/en/book.xhprof.php) in tracing mode, close to [Excimer](https://www.mediawiki.org/wiki/Excimer) in sampling mode.
-- shipped with its [web UI](#web-ui) which allows to:
+- shipped with its [web UI](#web-ui) which allows you to:
   - enable / configure profiling for the current browser session
   - list profiled script reports
   - select a report for in-depth analysis, featuring these interactive visualizations:
-    - timeline (scale to millions of function calls)
+    - timeline (scales to millions of function calls)
     - flat profile
-    - Flame Graph
+    - flame graph
   - export a report to well-known formats (Callgrind, pprof and Trace Event Format) for analysis in external tools such as KCachegrind, Speedscope or Perfetto
 
 ## Table of contents
@@ -65,7 +65,7 @@ Current requirements are:
 
 - x86-64 or ARM64
 - **GNU/Linux**, **macOS** or **FreeBSD**
-- PHP 7.0 to 8.6. PHP 5.x, starting from 5.4, is supported by SPX 0.4.x and earlier versions.
+- PHP 7.0 to 8.6. PHP 5.4 to 5.6 are supported up to SPX 0.4.22 (only PHP 5.6 before 0.4.15).
 - zlib, and optionally Zstandard. The [prerequisites](#prerequisites) section lists the development packages providing them.
 
 ## Installation
@@ -140,9 +140,9 @@ When this is the case, the `process.dumpable = yes` line must be added to the FP
 
 ### Serving and accessing the web UI
 
-Assuming a development environment using the [private environment](#private-environment) configuration, with your application accessible at `http://localhost`.
+This section assumes a development environment using the [private environment](#private-environment) configuration, with your application accessible at `http://localhost`.
 
-Just open the following URL in your browser: `http://localhost/?SPX_KEY=dev&SPX_UI_URI=/` to access the web UI [control panel](#control-panel--report-list).
+Just open the following URL in your browser: `http://localhost/?SPX_KEY=dev&SPX_UI_URI=/` to access the web UI [control panel](doc/web-ui.md#control-panel).
 
 #### Regular PHP server (FPM, mod_php)
 
@@ -181,7 +181,7 @@ $handler = static function () use ($myApp) {
 
 Once in the control panel, you will see the following form:
 
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/93baabbcba04223586d06756dbcecfbd6ec1293d/php-spx/doc/cp-form.png)
+![Control panel](doc/web-ui/control-panel.png)
 
 Then switch on "Enabled". At this point profiling is enabled for the current domain and your current browser session through a set of dedicated cookies.
 
@@ -189,13 +189,13 @@ Profiling can also be triggered with `curl` as shown in this example:
 
 `curl --cookie "SPX_ENABLED=1; SPX_KEY=dev" http://localhost/`
 
-_N.B.: You can also enable the profiling at INI configuration level via the `spx.http_profiling_enabled` [setting](#configuration), and therefore for all HTTP requests. However, keep in mind that using this setting on a high-traffic environment could quickly exhaust the storage device's capacity of the SPX's data directory._
+_N.B.: You can also enable the profiling at INI configuration level via the `spx.http_profiling_enabled` [setting](#configuration), and therefore for all HTTP requests. However, keep in mind that using this setting on a high-traffic environment could quickly fill the disk holding the SPX data directory._
 
 Then refresh the web request you want to profile and refresh the control panel to see the generated report in the list below the control panel form.
 
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/cp-list2.png)
+![Report list](doc/web-ui/report-list.png)
 
-Then click on the report in the list and enjoy the [analysis screen](#analysis-screen).
+Then click on the report in the list and enjoy the [analysis screen](doc/web-ui.md#analysis-screen).
 
 ### Command line script profiling
 
@@ -249,7 +249,7 @@ SPX_ENABLED=1 SPX_REPORT=full ./bin/console cache:clear
 #### Handle long-living / daemon processes
 
 If your CLI script is long-living and/or daemonized (e.g. via supervisord), profiling its whole lifespan could be meaningless. This is especially true in case of a service waiting for tasks to process.  
-To handle this case, SPX allows to disable the automatic start of profiling and exposes 2 userland functions, `spx_profiler_start(): void` & `spx_profiler_stop(): ?string`, in order to respectively control the start and the end of the profiled spans.  
+To handle this case, SPX allows you to disable the automatic start of profiling and exposes 2 userland functions, `spx_profiler_start(): void` & `spx_profiler_stop(): ?string`, in order to respectively control the start and the end of the profiled spans.  
 
 Here is how you can instrument your script:
 
@@ -337,7 +337,7 @@ while ($task = get_next_ready_task()) {
 | _spx.http_ip_var_       | `REMOTE_ADDR` | _PHP_INI_SYSTEM_ | The `$_SERVER` key holding the client IP address used for authentication (see [security concern](#security-concern) for more details). Overriding the default value is required when your application is behind a reverse proxy. |
 | _spx.http_trusted_proxies_       | `127.0.0.1` | _PHP_INI_SYSTEM_ | The trusted proxy list as a comma separated list of IP addresses<b>*</b>. This setting is ignored when `spx.http_ip_var`'s value is `REMOTE_ADDR`. |
 | _spx.http_ip_whitelist_ |  | _PHP_INI_SYSTEM_ | The IP address whitelist used for authentication as a comma separated list of IP addresses<b>*</b>. |
-| _spx.http_ui_assets_dir_ | `/usr/local/share/misc/php-spx/assets/web-ui` | _PHP_INI_SYSTEM_ | The directory where the [web UI](#web-ui) files are installed. In most cases you do not have to change it. |
+| _spx.http_ui_assets_dir_ | `<PHP prefix>/share/misc/php-spx/assets/web-ui` | _PHP_INI_SYSTEM_ | The directory where the [web UI](#web-ui) files are installed. In most cases you do not have to change it. |
 | _spx.http_profiling_enabled_ | _NULL_ | _PHP_INI_SYSTEM_ | The INI level counterpart of the `SPX_ENABLED` parameter, for HTTP requests only. See [here for more details](#available-parameters). |
 | _spx.http_profiling_auto_start_ | _NULL_ | _PHP_INI_SYSTEM_ | The INI level counterpart of the `SPX_AUTO_START` parameter, for HTTP requests only. See [here for more details](#available-parameters). |
 | _spx.http_profiling_builtins_ | _NULL_ | _PHP_INI_SYSTEM_ | The INI level counterpart of the `SPX_BUILTINS` parameter, for HTTP requests only. See [here for more details](#available-parameters). |
@@ -415,7 +415,7 @@ Setting an SPX parameter for a command line script simply means defining an envi
 | _SPX_AUTO_START_ | `1` | Whether to enable SPX profiler's automatic start. When automatic start is disabled, you have to start & stop profiling on your own at runtime via the `spx_profiler_start()` & `spx_profiler_stop()` functions. [See here](#handle-long-living--daemon-processes) for more details. |
 | _SPX_BUILTINS_ | `0` | Whether to profile internal functions, script compilations, GC runs and request shutdown. |
 | _SPX_DEPTH_ | `0` | The stack depth at which profiling must stop (i.e. aggregate measures of deeper calls). 0 (default value) means unlimited. |
-| _SPX_SAMPLING_PERIOD_ | `0` | Whether to collect data for the current call stack at regular intervals according to the specified sampling period (`0` means no sampling). The result will usually be less accurate but in some cases it could be far more accurate by not over-evaluating small functions called many times. It is recommended to try sampling (with different periods) if you want to accurately find a time bottleneck. When profiling a long-running & CPU-intensive script, this option will allow you to contain report size and thus keeping it small enough to be exploitable by the [web UI](#web-ui). See [here](#performance-report-size--sampling) for more details. |
+| _SPX_SAMPLING_PERIOD_ | `0` | Whether to collect data for the current call stack at regular intervals according to the specified sampling period, in microseconds (`0` means no sampling). The result will usually be less accurate but in some cases it could be far more accurate by not over-evaluating small functions called many times. It is recommended to try sampling (with different periods) if you want to accurately find a time bottleneck. When profiling a long-running & CPU-intensive script, this option will allow you to contain report size and thus keep it small enough to be exploitable by the [web UI](#web-ui). |
 | _SPX_METRICS_ | `wt,zm` | Comma separated list of [available metric keys](#available-metrics) to collect. All report types take advantage of multi-metric profiling. |
 | _SPX_REPORT_ | `fp` | Selected [report key](#available-report-types). |
 | _SPX_FP_FOCUS_ | `wt` | [Metric key](#available-metrics) for flat profile sort. |
@@ -429,99 +429,7 @@ Setting an SPX parameter for a command line script simply means defining an envi
 
 ### Web UI
 
-#### Supported browsers
-
-Since the web UI uses advanced JavaScript features, only the following browsers are known to be supported:
-- most recent version of any Chromium-based browser.
-- most recent version of Firefox.
-
-#### Control panel & report list
-
-This is the home page of the web UI, divided into 2 parts:
-- the control panel for setting the profiling setup for your current browser session.
-- the profile report list as a sortable table. A click on a row allows to go to the [analysis screen](#analysis-screen) for the corresponding report.
-
-#### Analysis screen
-
-[Click here for a live demo of the analysis screen](https://noisebynorthwest.github.io/php-spx/demo/report.html?key=spx-full-20191229_175636-06d2fe5ee423-3795-233665123)
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as.th.png)
-
-##### Performance, report size & sampling
-
-The analysis screen can nicely handle profile reports with up to several (5+) millions of recorded function calls with Chromium on my i5 @ 3.3GHz / 8GB desktop.
-In case you want to profile a long-running, CPU-intensive script which tends to generate giant reports, you can enable sampling mode with the suitable sampling period.
-See the _SPX_SAMPLING_PERIOD_ [parameter](#available-parameters) for command line scripts.
-
-##### Metric selector
-
-This is simply a combo box for selecting the currently analyzed metric.
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as-ms.png)
-
-##### Color scheme selector
-
-Clicking on the color scheme mode link, displayed at the top of the screen just after the metric selector, opens a drop-down window allowing you to switch between these 3 modes:
-- `auto_category` (default): derived from the function namespace, so that functions sharing the same top-level namespace share the same hue.
-- `metric_cost`: derived from the function cost for the currently selected metric.
-- `custom_category`: the color of the first category whose pattern list matches the function name. Uncategorized functions are greyed out.
-
-The same drop-down window allows you to define (add/edit/delete) your categories (color, name, pattern list) for the `custom_category` mode (see the screenshot below).
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as-csm.png)
-
-##### Timeline overview
-
-This visualization is the timeline overview of all called functions.
-You can change the selected time range, represented by a transparent green rectangle, by simply dragging it horizontally.
-
-Except for wall time, the current metric is also plotted (current value over time) on a foreground layer.
-
-Supported controls:
-- horizontal left click drag: shift the selected time range
-- resize click on selected time range rectangle: shift one of the selected time range boundaries
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as-ov.png)
-
-##### Timeline focus
-
-This visualization is an interactive timeline which is able to control and keep focus on the selected time range.
-
-Supported controls:
-- left click drag: time range shift (horizontal) or depth range shift (vertical)
-- middle click vertical drag: time range zoom in/out
-- mouse wheel: time range zoom in/out
-- hovering a function call to show more details
-- double click on a function call: set the current time range as the one of the selected function call
-
-Except for wall time, the current metric is also plotted (current value over time) on a foreground layer.
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as-tl.png)
-
-##### Flat profile
-
-This visualization is the flat profile for the selected time range and the selected metric, displayed as a sortable table.
-
-The `Inc.` and `Exc.` sub-columns respectively correspond to:
-- the inclusive resource consumption of the function, including its called functions consumption
-- the exclusive resource consumption of the function, excluding its called functions consumption
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as-fp.png)
-
-##### Flame Graph
-
-This visualization, designed by [Brendan Gregg](http://www.brendangregg.com/flamegraphs.html), allows to quickly find the hot code path for the selected time range and the selected metric.
-Metrics corresponding to releasable resources (memory, objects in use...) are not supported by this visualization.
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/d8a90827d6eb256f49d580de448b6b6fad4119ac/php-spx/doc/as-fg.png)
-
-
-##### Function highlighting
-
-You can highlight a function by clicking on one of its spans within the timeline or Flame Graph widgets or its name within the flat profile widget.
-
-![Showcase](https://github.com/NoiseByNorthwest/NoiseByNorthwest.github.io/blob/47d8f8d93fad1e6659c46c47e5aa8f82822454a9/php-spx/doc/as-fh.png)
-
+See the [web UI guide](doc/web-ui.md) for a complete tour of the control panel and the analysis screen.
 
 ## Security concern
 
@@ -571,7 +479,7 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## Credits
 
-I have found lot of inspiration and hints reading:
+I have found a lot of inspiration and hints reading:
  - [XHProf](https://github.com/phacility/xhprof)
  - [Xdebug](https://github.com/xdebug/xdebug)
  - [PHP](https://github.com/php/php-src)
