@@ -12,6 +12,7 @@ on:
     paths-ignore:
       - '**.md'
       - '**.txt'
+      - 'doc/**'
   pull_request:
     branches:
       - master
