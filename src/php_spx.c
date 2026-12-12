@@ -571,6 +571,14 @@ static PHP_FUNCTION(spx_profiler_full_report_set_custom_metadata_str)
         return;
     }
 
+    if (!context.profiling_handler.reporter) {
+        spx_php_log_notice(
+            "spx_profiler_full_report_set_custom_metadata_str(): profiling is not started"
+        );
+
+        return;
+    }
+
     if (custom_metadata_str_len > 4 * 1024) {
         spx_php_log_notice(
             "spx_profiler_full_report_set_custom_metadata_str(): too large $customMetadataStr string, it must not exceed 4KB"
