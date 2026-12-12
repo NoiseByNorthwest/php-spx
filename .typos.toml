@@ -2,6 +2,7 @@
 extend-exclude = [
     "assets/web-ui/v2/js/spx.js",
     "tests/data_dir/",
+    "doc/demo/data/",
 ]
 
 [default.extend-words]
