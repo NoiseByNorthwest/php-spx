@@ -44,6 +44,9 @@ if test "$PHP_SPX" = "yes"; then
         AC_MSG_NOTICE([Skipping -march=native in CI])
     fi
 
+    if test -z "$PHP_VERSION" && test -n "$PHP_CONFIG"; then
+        PHP_VERSION=$($PHP_CONFIG --version)
+    fi
     php_ver_num=$(echo $PHP_VERSION | awk -F. '{printf("%d%02d%02d",$1,$2,$3)}')
     if test "$php_ver_num" -ge 80200; then
         CFLAGS="$CFLAGS -std=c11"

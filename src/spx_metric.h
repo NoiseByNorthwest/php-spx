@@ -65,6 +65,9 @@ typedef enum {
     SPX_METRIC_IO_RBYTES,
     SPX_METRIC_IO_WBYTES,
 
+    SPX_METRIC_FIBER_SUSPEND_TIME,
+    SPX_METRIC_FIBER_SUSPEND_COUNT,
+
     SPX_METRIC_COUNT,
     SPX_METRIC_NONE,
 } spx_metric_t;
@@ -95,5 +98,7 @@ size_t spx_metric_collector_enabled_metric_idx(const spx_metric_collector_t * co
 void spx_metric_collector_collect(spx_metric_collector_t * collector, double * values);
 void spx_metric_collector_noise_barrier(spx_metric_collector_t * collector);
 void spx_metric_collector_add_fixed_noise(spx_metric_collector_t * collector, const double * noise);
+void spx_metric_collector_suspend(spx_metric_collector_t * collector);
+void spx_metric_collector_resume(spx_metric_collector_t * collector);
 
 #endif /* SPX_METRIC_H_DEFINED */

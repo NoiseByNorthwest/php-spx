@@ -24,11 +24,15 @@
     crashes with observer API and PHP 8.0-8.1.
     This is why SPX makes it available only for PHP 8.2+.
 */
+#if ZEND_MODULE_API_NO >= 20210902
+#   define HAVE_PHP_FIBER_OBSERVER_API
+#endif
+
 #if ZEND_MODULE_API_NO >= 20220829
 #   define HAVE_PHP_OBSERVER_API
 #endif
 
-#ifdef HAVE_PHP_OBSERVER_API
+#if defined(HAVE_PHP_OBSERVER_API) || defined(HAVE_PHP_FIBER_OBSERVER_API)
 #   include "Zend/zend_observer.h"
 #endif
 
@@ -128,6 +132,26 @@ static SPX_THREAD_TLS struct {
     NULL, NULL, NULL, NULL
 };
 
+#define SPX_PHP_FIBER_STACK_BUCKETS 64
+#define SPX_PHP_FIBER_INITIAL_STACK_CAPACITY 64
+
+typedef struct {
+    union {
+        const zend_execute_data * execute_data;
+        const char * function_name;
+    } data;
+    uint8_t special_function;
+} spx_php_stack_frame_t;
+
+typedef struct spx_php_fiber_stack_t {
+    const void * fiber_ctx;
+    size_t depth;
+    size_t traced_depth;
+    size_t capacity;
+    spx_php_stack_frame_t * frames;
+    struct spx_php_fiber_stack_t * next;
+} spx_php_fiber_stack_t;
+
 static SPX_THREAD_TLS struct {
     struct {
         void (*before)(void);
@@ -135,19 +159,20 @@ static SPX_THREAD_TLS struct {
         int internal_functions;
     } ex_hook;
 
+    struct {
+        void (*on_switch)(const void * from, const void * to);
+        void (*on_destroy)(const void * destroying);
+    } fiber_hook;
+
     int use_observer_api;
     int global_hooks_enabled;
     int execution_disabled;
+    int execution_initialized;
 
-    size_t depth;
-
-    struct {
-        union {
-            const zend_execute_data * execute_data;
-            const char * function_name;
-        } data;
-        uint8_t special_function;
-    } stack[SPX_PHP_STACK_CAPACITY];
+    spx_php_fiber_stack_t main_stack;
+    spx_php_stack_frame_t main_stack_frames[SPX_PHP_STACK_CAPACITY];
+    spx_php_fiber_stack_t * active_stack;
+    spx_php_fiber_stack_t * fiber_stacks[SPX_PHP_FIBER_STACK_BUCKETS];
 
     int request_shutdown;
     int collect_userland_stats;
@@ -228,8 +253,16 @@ static void global_hook_zend_error_cb(
 #endif
 );
 
+#ifdef HAVE_PHP_FIBER_OBSERVER_API
+static void observer_fiber_switch(zend_fiber_context * from, zend_fiber_context * to);
+static void observer_fiber_destroy(zend_fiber_context * destroying);
+#endif
+
 static uint64_t resolve_function_hash_code(const spx_php_function_t * function);
 static void push_frame(uint8_t special_function, void * data);
+static void pop_frame(void);
+static void pop_traced_frame(void);
+static void free_fiber_stacks(void);
 static void update_userland_stats(void);
 
 static HashTable * get_global_array(const char * name);
@@ -377,12 +410,27 @@ void spx_php_print_stack(void)
 
 size_t spx_php_current_depth(void)
 {
-    return context.depth;
+    return context.active_stack ? context.active_stack->depth : 0;
+}
+
+size_t spx_php_current_traced_depth(void)
+{
+    return context.active_stack ? context.active_stack->traced_depth : 0;
+}
+
+const void * spx_php_current_fiber_context(void)
+{
+    return context.active_stack;
+}
+
+int spx_php_is_main_fiber(void)
+{
+    return !context.active_stack || context.active_stack == &context.main_stack;
 }
 
 void spx_php_current_function(spx_php_function_t * function)
 {
-    spx_php_function_at(context.depth, function);
+    spx_php_function_at(spx_php_current_depth(), function);
 }
 
 int spx_php_previous_function(const spx_php_function_t * current, spx_php_function_t * previous)
@@ -422,7 +470,8 @@ int spx_php_previous_userland_function(const spx_php_function_t * current, spx_p
 
 void spx_php_function_at(size_t depth, spx_php_function_t * function)
 {
-    if (depth > context.depth || depth == 0) {
+    const spx_php_fiber_stack_t * stack = context.active_stack;
+    if (!stack || depth > stack->depth || depth == 0) {
         spx_utils_die("Invalid specified depth");
     }
 
@@ -433,13 +482,13 @@ void spx_php_function_at(size_t depth, spx_php_function_t * function)
     function->file_name = "";
     function->line = 0;
 
-    if (context.stack[function->depth - 1].special_function) {
+    if (stack->frames[function->depth - 1].special_function) {
         function->class_name = "";
-        function->func_name = context.stack[function->depth - 1].data.function_name;
+        function->func_name = stack->frames[function->depth - 1].data.function_name;
         function->hash_code = resolve_function_hash_code(function);
     } else {
         execute_data_function(
-            context.stack[function->depth - 1].data.execute_data,
+            stack->frames[function->depth - 1].data.execute_data,
             function
         );
     }
@@ -447,11 +496,16 @@ void spx_php_function_at(size_t depth, spx_php_function_t * function)
 
 uint8_t spx_php_is_internal_function(const spx_php_function_t * function)
 {
-    if (context.stack[function->depth - 1].special_function) {
+    const spx_php_fiber_stack_t * stack = context.active_stack;
+    if (!stack || function->depth == 0 || function->depth > stack->depth) {
+        return 0;
+    }
+
+    if (stack->frames[function->depth - 1].special_function) {
         return 1;
     }
 
-    const zend_execute_data * execute_data = context.stack[function->depth - 1].data.execute_data;
+    const zend_execute_data * execute_data = stack->frames[function->depth - 1].data.execute_data;
 
     if (execute_data->func && execute_data->func->type == ZEND_INTERNAL_FUNCTION) {
         return 1;
@@ -462,7 +516,8 @@ uint8_t spx_php_is_internal_function(const spx_php_function_t * function)
 
 size_t spx_php_function_call_site_line(const spx_php_function_t * function)
 {
-    if (context.depth < 2) {
+    const spx_php_fiber_stack_t * stack = context.active_stack;
+    if (!stack || stack->depth < 2 || function->depth < 2) {
         return 0;
     }
 
@@ -470,8 +525,8 @@ size_t spx_php_function_call_site_line(const spx_php_function_t * function)
     int i;
 
     for (i = function->depth - 2; i >= 0; i--) {
-        if (! context.stack[i].special_function) {
-            prev_execute_data = context.stack[i].data.execute_data;
+        if (! stack->frames[i].special_function) {
+            prev_execute_data = stack->frames[i].data.execute_data;
 
             break;
         }
@@ -765,6 +820,11 @@ void spx_php_global_hooks_init(int use_observer_api)
         zend_observer_fcall_register(observer_api_init);
     }
 #endif
+
+#ifdef HAVE_PHP_FIBER_OBSERVER_API
+    zend_observer_fiber_switch_register(observer_fiber_switch);
+    zend_observer_fiber_destroy_register(observer_fiber_destroy);
+#endif
 }
 
 void spx_php_global_hooks_set(int use_observer_api)
@@ -844,18 +904,21 @@ void spx_php_execution_finalize(void)
 
     if (context.ex_hook.after && context.ex_hook.internal_functions) {
         if (
-            context.depth != 1
-                || ! context.stack[context.depth - 1].special_function
-                || strcmp(context.stack[context.depth - 1].data.function_name, "::php_request_shutdown") != 0
+            context.main_stack.depth != 1
+                || ! context.main_stack.frames[context.main_stack.depth - 1].special_function
+                || strcmp(context.main_stack.frames[context.main_stack.depth - 1].data.function_name, "::php_request_shutdown") != 0
         ) {
             spx_utils_die("stack inconsistency");
         }
 
         context.ex_hook.after();
-        context.depth--;
+        if (context.main_stack.traced_depth > 0) {
+            context.main_stack.traced_depth--;
+        }
+        context.main_stack.depth--;
     }
 
-    if (context.depth != 0) {
+    if (context.main_stack.depth != 0) {
         spx_utils_die("Stack tracking inconsistency");
     }
 
@@ -865,6 +928,10 @@ void spx_php_execution_finalize(void)
 void spx_php_execution_init(int use_observer_api)
 {
     reset_context();
+    context.execution_initialized = 1;
+#ifdef HAVE_PHP_FIBER_OBSERVER_API
+    context.main_stack.fiber_ctx = EG(main_fiber_context) ? EG(main_fiber_context) : EG(current_fiber_context);
+#endif
 
 #ifndef HAVE_PHP_OBSERVER_API
     use_observer_api = 0;
@@ -964,6 +1031,14 @@ void spx_php_execution_hook(void (*before)(void), void (*after)(void), int inter
     context.ex_hook.before = before;
     context.ex_hook.after = after;
     context.ex_hook.internal_functions = internal_functions;
+}
+
+void spx_php_execution_fiber_hook(
+    void (*on_switch)(const void * from, const void * to),
+    void (*on_destroy)(const void * destroying)
+) {
+    context.fiber_hook.on_switch = on_switch;
+    context.fiber_hook.on_destroy = on_destroy;
 }
 
 int spx_php_execution_hook_are_internal_functions_traced()
@@ -1171,14 +1246,27 @@ static void execute_data_function(
 
 static void reset_context(void)
 {
+    free_fiber_stacks();
+
     context.ex_hook.before = NULL;
     context.ex_hook.after = NULL;
     context.ex_hook.internal_functions = 0;
 
+    context.fiber_hook.on_switch = NULL;
+    context.fiber_hook.on_destroy = NULL;
+
     context.use_observer_api = 0;
     context.global_hooks_enabled = 1;
     context.execution_disabled = 0;
-    context.depth = 0;
+    context.execution_initialized = 0;
+
+    context.main_stack.fiber_ctx = NULL;
+    context.main_stack.depth = 0;
+    context.main_stack.traced_depth = 0;
+    context.main_stack.capacity = SPX_PHP_STACK_CAPACITY;
+    context.main_stack.frames = context.main_stack_frames;
+    context.main_stack.next = NULL;
+    context.active_stack = &context.main_stack;
     context.request_shutdown = 0;
     context.collect_userland_stats = 0;
     context.file_count = 0;
@@ -1287,6 +1375,7 @@ static void global_hook_execute_ex(zend_execute_data * execute_data)
     push_frame(0, execute_data);
 
     if (context.ex_hook.before) {
+        context.active_stack->traced_depth++;
         context.ex_hook.before();
     }
 
@@ -1294,19 +1383,27 @@ static void global_hook_execute_ex(zend_execute_data * execute_data)
 
     if (context.ex_hook.after) {
         context.ex_hook.after();
+        pop_traced_frame();
     }
 
-    context.depth--;
+    pop_frame();
 
     /*
      *  FIXME: it might not works with prepend files
      */
-    if (context.depth == 0 && !context.request_shutdown) {
+    if (
+        context.active_stack == &context.main_stack
+        && context.active_stack->depth == 0
+        && !context.request_shutdown
+    ) {
         context.request_shutdown = 1;
 
         if (context.ex_hook.internal_functions) {
             push_frame(1, "::php_request_shutdown");
-            context.ex_hook.before();
+            if (context.ex_hook.before) {
+                context.active_stack->traced_depth++;
+                context.ex_hook.before();
+            }
         }
     }
 }
@@ -1343,6 +1440,7 @@ static void global_hook_execute_internal(
         context.ex_hook.internal_functions
             && context.ex_hook.before
     ) {
+        context.active_stack->traced_depth++;
         context.ex_hook.before();
     }
 
@@ -1356,9 +1454,10 @@ static void global_hook_execute_internal(
             && context.ex_hook.after
     ) {
         context.ex_hook.after();
+        pop_traced_frame();
     }
 
-    context.depth--;
+    pop_frame();
 }
 
 #ifdef HAVE_PHP_OBSERVER_API
@@ -1403,6 +1502,7 @@ static void observer_api_begin(zend_execute_data * execute_data)
                 )
         )
     ) {
+        context.active_stack->traced_depth++;
         context.ex_hook.before();
     }
 }
@@ -1428,9 +1528,10 @@ static void observer_api_end(zend_execute_data * execute_data, zval * return_val
         )
     ) {
         context.ex_hook.after();
+        pop_traced_frame();
     }
 
-    context.depth--;
+    pop_frame();
 
     if (! context.ex_hook.internal_functions) {
         return;
@@ -1439,11 +1540,16 @@ static void observer_api_end(zend_execute_data * execute_data, zval * return_val
     /*
      *  FIXME: it might not works with prepend files
      */
-    if (context.depth == 0 && !context.request_shutdown) {
+    if (
+        context.active_stack == &context.main_stack
+        && context.active_stack->depth == 0
+        && !context.request_shutdown
+    ) {
         context.request_shutdown = 1;
 
         if (context.ex_hook.before) {
             push_frame(1, "::php_request_shutdown");
+            context.active_stack->traced_depth++;
             context.ex_hook.before();
         }
     }
@@ -1470,6 +1576,7 @@ static zend_op_array * global_hook_zend_compile_file(zend_file_handle * file_han
     }
 
     push_frame(1, "::zend_compile_file");
+    context.active_stack->traced_depth++;
     context.ex_hook.before();
 
     zend_op_array * op_array = ze_hooked_func.zend_compile_file(file_handle, type);
@@ -1489,7 +1596,8 @@ static zend_op_array * global_hook_zend_compile_file(zend_file_handle * file_han
     }
 
     context.ex_hook.after();
-    context.depth--;
+    pop_traced_frame();
+    pop_frame();
 
     return op_array;
 }
@@ -1535,6 +1643,7 @@ static zend_op_array * global_hook_zend_compile_string(
     }
 
     push_frame(1, "::zend_compile_string");
+    context.active_stack->traced_depth++;
     context.ex_hook.before();
 
     zend_op_array * op_array = ze_hooked_func.zend_compile_string(
@@ -1562,7 +1671,8 @@ static zend_op_array * global_hook_zend_compile_string(
     }
 
     context.ex_hook.after();
-    context.depth--;
+    pop_traced_frame();
+    pop_frame();
 
     return op_array;
 }
@@ -1586,12 +1696,14 @@ static int global_hook_gc_collect_cycles(void)
     }
 
     push_frame(1, "::gc_collect_cycles");
+    context.active_stack->traced_depth++;
     context.ex_hook.before();
 
     const int count = ze_hooked_func.gc_collect_cycles();
 
     context.ex_hook.after();
-    context.depth--;
+    pop_traced_frame();
+    pop_frame();
 
     return count;
 }
@@ -1660,15 +1772,202 @@ static uint64_t resolve_function_hash_code(const spx_php_function_t * function)
     ;
 }
 
+#ifdef HAVE_PHP_FIBER_OBSERVER_API
+static size_t fiber_stack_bucket(const void * fiber_ctx)
+{
+    return (((uintptr_t) fiber_ctx) >> 4) & (SPX_PHP_FIBER_STACK_BUCKETS - 1);
+}
+
+static int is_main_fiber_context(const void * fiber_ctx)
+{
+    return !fiber_ctx
+        || fiber_ctx == context.main_stack.fiber_ctx
+        || fiber_ctx == EG(main_fiber_context);
+}
+
+static spx_php_fiber_stack_t * find_fiber_stack(const void * fiber_ctx)
+{
+    if (is_main_fiber_context(fiber_ctx)) {
+        return &context.main_stack;
+    }
+
+    const size_t bucket = fiber_stack_bucket(fiber_ctx);
+    spx_php_fiber_stack_t * entry = context.fiber_stacks[bucket];
+    while (entry) {
+        if (entry->fiber_ctx == fiber_ctx) {
+            return entry;
+        }
+        entry = entry->next;
+    }
+
+    return NULL;
+}
+
+static spx_php_fiber_stack_t * get_or_create_fiber_stack(const void * fiber_ctx)
+{
+    spx_php_fiber_stack_t * entry = find_fiber_stack(fiber_ctx);
+    if (entry) {
+        return entry;
+    }
+
+    entry = malloc(sizeof(*entry));
+    if (!entry) {
+        spx_utils_die("Cannot allocate fiber stack");
+    }
+
+    entry->frames = malloc(SPX_PHP_FIBER_INITIAL_STACK_CAPACITY * sizeof(*entry->frames));
+    if (!entry->frames) {
+        free(entry);
+        spx_utils_die("Cannot allocate fiber stack frames");
+    }
+
+    const size_t bucket = fiber_stack_bucket(fiber_ctx);
+    entry->fiber_ctx = fiber_ctx;
+    entry->depth = 0;
+    entry->traced_depth = 0;
+    entry->capacity = SPX_PHP_FIBER_INITIAL_STACK_CAPACITY;
+    entry->next = context.fiber_stacks[bucket];
+    context.fiber_stacks[bucket] = entry;
+
+    return entry;
+}
+
+static void destroy_fiber_stack(const void * fiber_ctx)
+{
+    if (is_main_fiber_context(fiber_ctx)) {
+        return;
+    }
+
+    const size_t bucket = fiber_stack_bucket(fiber_ctx);
+    spx_php_fiber_stack_t ** link = &context.fiber_stacks[bucket];
+    while (*link) {
+        spx_php_fiber_stack_t * entry = *link;
+        if (entry->fiber_ctx == fiber_ctx) {
+            *link = entry->next;
+            if (context.active_stack == entry) {
+                context.active_stack = &context.main_stack;
+            }
+            free(entry->frames);
+            free(entry);
+            return;
+        }
+        link = &entry->next;
+    }
+}
+
+static void observer_fiber_switch(zend_fiber_context * from, zend_fiber_context * to)
+{
+    if (!context.execution_initialized || !context.global_hooks_enabled) {
+        return;
+    }
+
+    spx_php_fiber_stack_t * prev_stack = context.active_stack;
+    spx_php_fiber_stack_t * next_stack = get_or_create_fiber_stack(to);
+
+    if (next_stack == prev_stack) {
+        return;
+    }
+
+    const int from_dead = (
+        from
+        && from->status == ZEND_FIBER_STATUS_DEAD
+        && !is_main_fiber_context(from)
+    );
+
+    context.active_stack = next_stack;
+
+    if (from_dead) {
+        if (context.fiber_hook.on_destroy) {
+            context.fiber_hook.on_destroy(prev_stack);
+        }
+        if (context.fiber_hook.on_switch) {
+            context.fiber_hook.on_switch(prev_stack, next_stack);
+        }
+        destroy_fiber_stack(from);
+    } else if (context.fiber_hook.on_switch) {
+        context.fiber_hook.on_switch(prev_stack, next_stack);
+    }
+}
+
+static void observer_fiber_destroy(zend_fiber_context * destroying)
+{
+    if (!context.execution_initialized) {
+        return;
+    }
+
+    if (is_main_fiber_context(destroying)) {
+        return;
+    }
+
+    spx_php_fiber_stack_t * stack = find_fiber_stack(destroying);
+    if (!stack) {
+        return;
+    }
+
+    if (context.fiber_hook.on_destroy) {
+        context.fiber_hook.on_destroy(stack);
+    }
+
+    destroy_fiber_stack(destroying);
+}
+#endif
+
+static void free_fiber_stacks(void)
+{
+    size_t i;
+    for (i = 0; i < SPX_PHP_FIBER_STACK_BUCKETS; i++) {
+        spx_php_fiber_stack_t * entry = context.fiber_stacks[i];
+        while (entry) {
+            spx_php_fiber_stack_t * next = entry->next;
+            free(entry->frames);
+            free(entry);
+            entry = next;
+        }
+        context.fiber_stacks[i] = NULL;
+    }
+}
+
 static void push_frame(uint8_t special_function, void * data)
 {
-    if (context.depth == SPX_PHP_STACK_CAPACITY) {
+    spx_php_fiber_stack_t * stack = context.active_stack;
+    if (!stack) {
+        return;
+    }
+
+    if (stack->depth == SPX_PHP_STACK_CAPACITY) {
         spx_utils_die("SPX_PHP_STACK_CAPACITY exceeded");
     }
 
-    context.depth++;
-    context.stack[context.depth - 1].special_function = special_function;
-    context.stack[context.depth - 1].data.execute_data = data;
+    if (stack->depth == stack->capacity) {
+        size_t new_capacity = stack->capacity * 2;
+        if (new_capacity > SPX_PHP_STACK_CAPACITY) {
+            new_capacity = SPX_PHP_STACK_CAPACITY;
+        }
+        spx_php_stack_frame_t * new_frames = realloc(stack->frames, new_capacity * sizeof(*new_frames));
+        if (!new_frames) {
+            spx_utils_die("Cannot grow fiber stack frames");
+        }
+        stack->frames = new_frames;
+        stack->capacity = new_capacity;
+    }
+
+    stack->depth++;
+    stack->frames[stack->depth - 1].special_function = special_function;
+    stack->frames[stack->depth - 1].data.execute_data = data;
+}
+
+static void pop_frame(void)
+{
+    if (context.active_stack && context.active_stack->depth > 0) {
+        context.active_stack->depth--;
+    }
+}
+
+static void pop_traced_frame(void)
+{
+    if (context.active_stack && context.active_stack->traced_depth > 0) {
+        context.active_stack->traced_depth--;
+    }
 }
 
 static void update_userland_stats(void)

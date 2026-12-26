@@ -45,4 +45,6 @@ echo 'Normal output';
 ,{"key": "io","short_name": "I/O Bytes","name": "I/O Bytes (reads + writes)","type": "memory","releasable": 0}
 ,{"key": "ior","short_name": "I/O Read Bytes","name": "I/O Read Bytes","type": "memory","releasable": 0}
 ,{"key": "iow","short_name": "I/O Written Bytes","name": "I/O Written Bytes","type": "memory","releasable": 0}
+,{"key": "fs","short_name": "Fiber suspend","name": "Fiber suspend time","type": "time","releasable": 0}
+,{"key": "fc","short_name": "Fiber switches","name": "Fiber suspend count","type": "quantity","releasable": 0}
 ]}
