@@ -8,6 +8,7 @@ if (version_compare(PHP_VERSION, '8.1.0') < 0) {
 ?>
 --INI--
 log_errors=on
+spx.use_observer_api=0
 --ENV--
 return <<<END
 SPX_ENABLED=1

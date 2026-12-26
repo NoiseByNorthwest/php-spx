@@ -41,6 +41,7 @@ struct spx_metric_collector_t {
     double last_values[SPX_METRIC_COUNT];
     double current_fixed_noise[SPX_METRIC_COUNT];
     double suspend_values[SPX_METRIC_COUNT];
+    double suspend_cpu_time;
     int suspended;
 };
 
@@ -309,6 +310,7 @@ spx_metric_collector_t * spx_metric_collector_create(const spx_metric_t * enable
     collect_raw_values(collector, collector->last_values);
 
     collector->suspended = 0;
+    collector->suspend_cpu_time = 0;
     SPX_METRIC_FOREACH_L(i, collector->enabled_metric_count, {
         collector->ref_values[i] = collector->last_values[i];
         collector->current_fixed_noise[i] = 0;
@@ -407,6 +409,9 @@ void spx_metric_collector_suspend(spx_metric_collector_t * collector)
     }
 
     collect_raw_values(collector, collector->suspend_values);
+    if (collector->enabled_metric_indexes[SPX_METRIC_IDLE_TIME] != SPX_METRIC_NONE) {
+        collector->suspend_cpu_time = (double) memoized_metric_value(SPX_METRIC_CPU_TIME);
+    }
     collector->suspended = 1;
 }
 
@@ -427,14 +432,14 @@ void spx_metric_collector_resume(spx_metric_collector_t * collector)
 
         const double delta = current_values[i] - collector->suspend_values[i];
         collector->current_fixed_noise[i] += delta;
-
-        if (metric == SPX_METRIC_CPU_TIME) {
-            const size_t idle_time_idx = collector->enabled_metric_indexes[SPX_METRIC_IDLE_TIME];
-            if (idle_time_idx != SPX_METRIC_NONE) {
-                collector->current_fixed_noise[idle_time_idx] -= delta;
-            }
-        }
     });
+
+    const size_t idle_time_idx = collector->enabled_metric_indexes[SPX_METRIC_IDLE_TIME];
+    if (idle_time_idx != SPX_METRIC_NONE) {
+        const double cpu_delta =
+            (double) memoized_metric_value(SPX_METRIC_CPU_TIME) - collector->suspend_cpu_time;
+        collector->current_fixed_noise[idle_time_idx] -= cpu_delta;
+    }
 }
 
 static size_t metric_handler_idle_time(void)

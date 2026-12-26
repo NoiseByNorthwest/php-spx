@@ -874,6 +874,11 @@ static void profiling_handler_stop(void)
 {
     spx_php_execution_finalize();
 
+    if (context.profiling_handler.paused && context.profiling_handler.metric_collector) {
+        spx_metric_collector_resume(context.profiling_handler.metric_collector);
+        context.profiling_handler.paused = 0;
+    }
+
     if (context.profiling_handler.profiler) {
         context.profiling_handler.profiler->finalize(context.profiling_handler.profiler);
         context.profiling_handler.profiler->destroy(context.profiling_handler.profiler);
@@ -1018,9 +1023,6 @@ static void profiling_handler_fiber_destroy(const void * destroying)
         context.profiling_handler.profiler
         && destroying == context.profiling_handler.fiber_ctx
     ) {
-        if (context.profiling_handler.paused && context.profiling_handler.metric_collector) {
-            spx_metric_collector_resume(context.profiling_handler.metric_collector);
-        }
         context.profiling_handler.span_depth = 0;
         profiling_handler_stop();
     }
