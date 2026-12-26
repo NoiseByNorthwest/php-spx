@@ -388,6 +388,8 @@ Here is the list of available metrics to collect. By default only _Wall time_ an
 | _io_ | I/O (reads + writes)<b>\*\*</b> | Bytes read or written while performing I/O. |
 | _ior_ | I/O (reads)<b>\*\*</b> | Bytes read while performing I/O. |
 | _iow_ | I/O (writes)<b>\*\*</b> | Bytes written while performing I/O. |
+| _fs_ | Fiber suspend time | Elapsed wall time spent while the owning Fiber is suspended (PHP 8.1+). |
+| _fc_ | Fiber suspend count | Number of times the owning Fiber was suspended and resumed (PHP 8.1+). |
 
 _\*: Allocated and freed byte counts will not be collected if you use a custom allocator or if you force the libc one through the `USE_ZEND_ALLOC` environment variable set to `0`._
 

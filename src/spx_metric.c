@@ -42,6 +42,7 @@ struct spx_metric_collector_t {
     double current_fixed_noise[SPX_METRIC_COUNT];
     double suspend_values[SPX_METRIC_COUNT];
     double suspend_cpu_time;
+    size_t suspend_wall_time;
     int suspended;
 };
 
@@ -50,6 +51,8 @@ static size_t metric_handler_idle_time(void);
 static size_t metric_handler_io_bytes(void);
 static size_t metric_handler_io_r_bytes(void);
 static size_t metric_handler_io_w_bytes(void);
+static size_t metric_handler_fiber_suspend_time(void);
+static size_t metric_handler_fiber_suspend_count(void);
 
 static void memoize_io_stats(void);
 static size_t memoized_metric_value(spx_metric_t metric);
@@ -255,6 +258,24 @@ const spx_metric_info_t spx_metric_info[SPX_METRIC_COUNT] = {
         1,
         metric_handler_io_w_bytes,
     },
+    ARRAY_INIT_INDEX(SPX_METRIC_FIBER_SUSPEND_TIME) {
+        "fs",
+        "Fiber suspend",
+        "Fiber suspend time",
+        SPX_FMT_TIME,
+        0,
+        0,
+        metric_handler_fiber_suspend_time,
+    },
+    ARRAY_INIT_INDEX(SPX_METRIC_FIBER_SUSPEND_COUNT) {
+        "fc",
+        "Fiber switches",
+        "Fiber suspend count",
+        SPX_FMT_QUANTITY,
+        0,
+        0,
+        metric_handler_fiber_suspend_count,
+    },
 };
 
 static SPX_THREAD_TLS struct {
@@ -263,6 +284,11 @@ static SPX_THREAD_TLS struct {
 } memoized_metric_values[SPX_METRIC_COUNT];
 
 static SPX_THREAD_TLS double current_values[SPX_METRIC_COUNT];
+
+static SPX_THREAD_TLS struct {
+    size_t suspend_time;
+    size_t suspend_count;
+} fiber_suspend_stats;
 
 spx_metric_t spx_metric_get_by_key(const char * key)
 {
@@ -309,8 +335,12 @@ spx_metric_collector_t * spx_metric_collector_create(const spx_metric_t * enable
 
     collect_raw_values(collector, collector->last_values);
 
+    fiber_suspend_stats.suspend_time = 0;
+    fiber_suspend_stats.suspend_count = 0;
+
     collector->suspended = 0;
     collector->suspend_cpu_time = 0;
+    collector->suspend_wall_time = 0;
     SPX_METRIC_FOREACH_L(i, collector->enabled_metric_count, {
         collector->ref_values[i] = collector->last_values[i];
         collector->current_fixed_noise[i] = 0;
@@ -412,6 +442,12 @@ void spx_metric_collector_suspend(spx_metric_collector_t * collector)
     if (collector->enabled_metric_indexes[SPX_METRIC_IDLE_TIME] != SPX_METRIC_NONE) {
         collector->suspend_cpu_time = (double) memoized_metric_value(SPX_METRIC_CPU_TIME);
     }
+    if (collector->enabled_metric_indexes[SPX_METRIC_FIBER_SUSPEND_TIME] != SPX_METRIC_NONE) {
+        const size_t wt_idx = collector->enabled_metric_indexes[SPX_METRIC_WALL_TIME];
+        collector->suspend_wall_time = wt_idx != SPX_METRIC_NONE
+            ? (size_t) collector->suspend_values[wt_idx]
+            : spx_resource_stats_wall_time();
+    }
     collector->suspended = 1;
 }
 
@@ -424,9 +460,27 @@ void spx_metric_collector_resume(spx_metric_collector_t * collector)
     collector->suspended = 0;
     collect_raw_values(collector, current_values);
 
+    if (collector->enabled_metric_indexes[SPX_METRIC_FIBER_SUSPEND_TIME] != SPX_METRIC_NONE) {
+        const size_t wt_idx = collector->enabled_metric_indexes[SPX_METRIC_WALL_TIME];
+        const size_t now_wt = wt_idx != SPX_METRIC_NONE
+            ? (size_t) current_values[wt_idx]
+            : spx_resource_stats_wall_time();
+        if (now_wt > collector->suspend_wall_time) {
+            fiber_suspend_stats.suspend_time += now_wt - collector->suspend_wall_time;
+        }
+    }
+    if (collector->enabled_metric_indexes[SPX_METRIC_FIBER_SUSPEND_COUNT] != SPX_METRIC_NONE) {
+        fiber_suspend_stats.suspend_count++;
+    }
+
     SPX_METRIC_FOREACH_L(i, collector->enabled_metric_count, {
         const spx_metric_t metric = collector->enabled_metrics[i];
-        if (metric == SPX_METRIC_WALL_TIME || metric == SPX_METRIC_IDLE_TIME) {
+        if (
+            metric == SPX_METRIC_WALL_TIME
+            || metric == SPX_METRIC_IDLE_TIME
+            || metric == SPX_METRIC_FIBER_SUSPEND_TIME
+            || metric == SPX_METRIC_FIBER_SUSPEND_COUNT
+        ) {
             continue;
         }
 
@@ -464,6 +518,16 @@ static size_t metric_handler_io_r_bytes(void)
     memoize_io_stats();
 
     return memoized_metric_value(SPX_METRIC_IO_RBYTES);
+}
+
+static size_t metric_handler_fiber_suspend_time(void)
+{
+    return fiber_suspend_stats.suspend_time;
+}
+
+static size_t metric_handler_fiber_suspend_count(void)
+{
+    return fiber_suspend_stats.suspend_count;
 }
 
 static void memoize_io_stats(void)
