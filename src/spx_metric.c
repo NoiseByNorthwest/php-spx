@@ -40,6 +40,9 @@ struct spx_metric_collector_t {
     double ref_values[SPX_METRIC_COUNT];
     double last_values[SPX_METRIC_COUNT];
     double current_fixed_noise[SPX_METRIC_COUNT];
+    double suspend_values[SPX_METRIC_COUNT];
+    double suspend_cpu_time;
+    int suspended;
 };
 
 
@@ -306,9 +309,12 @@ spx_metric_collector_t * spx_metric_collector_create(const spx_metric_t * enable
 
     collect_raw_values(collector, collector->last_values);
 
+    collector->suspended = 0;
+    collector->suspend_cpu_time = 0;
     SPX_METRIC_FOREACH_L(i, collector->enabled_metric_count, {
         collector->ref_values[i] = collector->last_values[i];
         collector->current_fixed_noise[i] = 0;
+        collector->suspend_values[i] = 0;
     });
 
     return collector;
@@ -350,8 +356,8 @@ void spx_metric_collector_collect(spx_metric_collector_t * collector, double * v
         wall_time_idx != SPX_METRIC_NONE
     ) {
         const double ct_surplus =
-            (current_values[cpu_time_idx] - collector->last_values[cpu_time_idx])
-            - (current_values[wall_time_idx] - collector->last_values[wall_time_idx])
+            (current_values[cpu_time_idx] - collector->last_values[cpu_time_idx] - collector->current_fixed_noise[cpu_time_idx])
+            - (current_values[wall_time_idx] - collector->last_values[wall_time_idx] - collector->current_fixed_noise[wall_time_idx])
         ;
 
         if (ct_surplus > 0) {
@@ -394,6 +400,46 @@ void spx_metric_collector_add_fixed_noise(spx_metric_collector_t * collector, co
     SPX_METRIC_FOREACH_L(i, collector->enabled_metric_count, {
         collector->current_fixed_noise[i] += noise[i];
     });
+}
+
+void spx_metric_collector_suspend(spx_metric_collector_t * collector)
+{
+    if (collector->suspended) {
+        return;
+    }
+
+    collect_raw_values(collector, collector->suspend_values);
+    if (collector->enabled_metric_indexes[SPX_METRIC_IDLE_TIME] != SPX_METRIC_NONE) {
+        collector->suspend_cpu_time = (double) memoized_metric_value(SPX_METRIC_CPU_TIME);
+    }
+    collector->suspended = 1;
+}
+
+void spx_metric_collector_resume(spx_metric_collector_t * collector)
+{
+    if (!collector->suspended) {
+        return;
+    }
+
+    collector->suspended = 0;
+    collect_raw_values(collector, current_values);
+
+    SPX_METRIC_FOREACH_L(i, collector->enabled_metric_count, {
+        const spx_metric_t metric = collector->enabled_metrics[i];
+        if (metric == SPX_METRIC_WALL_TIME || metric == SPX_METRIC_IDLE_TIME) {
+            continue;
+        }
+
+        const double delta = current_values[i] - collector->suspend_values[i];
+        collector->current_fixed_noise[i] += delta;
+    });
+
+    const size_t idle_time_idx = collector->enabled_metric_indexes[SPX_METRIC_IDLE_TIME];
+    if (idle_time_idx != SPX_METRIC_NONE) {
+        const double cpu_delta =
+            (double) memoized_metric_value(SPX_METRIC_CPU_TIME) - collector->suspend_cpu_time;
+        collector->current_fixed_noise[idle_time_idx] -= cpu_delta;
+    }
 }
 
 static size_t metric_handler_idle_time(void)

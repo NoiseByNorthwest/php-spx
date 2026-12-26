@@ -40,6 +40,9 @@ int spx_php_are_ansi_sequences_supported(void);
 
 void spx_php_print_stack(void);
 size_t spx_php_current_depth(void);
+size_t spx_php_current_traced_depth(void);
+const void * spx_php_current_fiber_context(void);
+int spx_php_is_main_fiber(void);
 void spx_php_current_function(spx_php_function_t * function);
 int spx_php_previous_function(const spx_php_function_t * current, spx_php_function_t * previous);
 int spx_php_previous_userland_function(const spx_php_function_t * current, spx_php_function_t * previous);
@@ -80,6 +83,10 @@ void spx_php_execution_shutdown(void);
 
 void spx_php_execution_disable(void);
 void spx_php_execution_hook(void (*before)(void), void (*after)(void), int internal_functions);
+void spx_php_execution_fiber_hook(
+    void (*on_switch)(const void * from, const void * to),
+    void (*on_destroy)(const void * destroying)
+);
 int spx_php_execution_hook_are_internal_functions_traced();
 void spx_php_execution_finalize(void);
 

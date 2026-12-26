@@ -280,6 +280,7 @@ Side notes:
 - `spx_profiler_start()` and `spx_profiler_stop()` can safely be nested.
 - when profiling with the _full_ report type, `spx_profiler_stop()` returns the report key so that you will be able to store it somewhere, for instance among other information related to the profiled span. With the report key you can build the analysis screen URL which ends with this pattern `/?SPX_UI_URI=/report.html&key=<report key>`.  
 - in CLI context, when automatic start is disabled, no signal handlers (i.e. on SIGINT/SIGTERM) are registered by SPX.
+- on PHP 8.1+ with Fibers, an active profiling span is bound to the Fiber that started it (at most one active span per thread): switches to other Fibers pause tracing and exclude foreign CPU/memory/object metrics while preserving elapsed wall/idle time, and concurrent `spx_profiler_start()` / `spx_profiler_stop()` calls from non-owning Fibers are ignored. Because automatic start (`SPX_AUTO_START=1`) binds to the main Fiber, profiling work inside a child Fiber requires `SPX_AUTO_START=0` with `spx_profiler_start()` / `spx_profiler_stop()` called inside that Fiber.
 
 
 #### Add custom metadata to the current full report

@@ -72,7 +72,8 @@ static SPX_THREAD_TLS struct {
         spx_metric_collector_t * metric_collector;
         spx_profiler_reporter_t * reporter;
         spx_profiler_t * profiler;
-        size_t depth;
+        const void * fiber_ctx;
+        int paused;
         size_t span_depth;
     } profiling_handler;
 } context;
@@ -186,6 +187,8 @@ static void profiling_handler_ex_set_context(void);
 static void profiling_handler_ex_unset_context(void);
 static void profiling_handler_ex_hook_before(void);
 static void profiling_handler_ex_hook_after(void);
+static void profiling_handler_fiber_switch(const void * from, const void * to);
+static void profiling_handler_fiber_destroy(const void * destroying);
 #ifdef USE_SIGNAL
 static void profiling_handler_sig_terminate(void);
 static void profiling_handler_sig_handler(int signo);
@@ -429,6 +432,16 @@ static PHP_FUNCTION(spx_profiler_start)
         return;
     }
 
+    if (
+        context.profiling_handler.profiler
+        && context.profiling_handler.fiber_ctx != spx_php_current_fiber_context()
+    ) {
+        /*
+            Another fiber/coroutine currently owns the active profiling span.
+        */
+        return;
+    }
+
     context.profiling_handler.span_depth++;
     if (context.profiling_handler.span_depth > 1) {
         /*
@@ -444,24 +457,25 @@ static PHP_FUNCTION(spx_profiler_start)
     profiling_handler_start();
 
     if (!context.profiling_handler.profiler) {
+        context.profiling_handler.span_depth = 0;
         spx_php_log_notice("spx_profiler_start(): failure, nothing will be profiled");
 
         return;
     }
 
-
-    if (context.profiling_handler.depth == 0) {
+    const size_t depth = spx_php_current_traced_depth();
+    if (depth == 0) {
         return;
     }
 
-    spx_php_function_t * current_stack = malloc(context.profiling_handler.depth * sizeof(*current_stack));
+    spx_php_function_t * current_stack = malloc(depth * sizeof(*current_stack));
     if (!current_stack) {
         spx_php_log_notice("spx_profiler_start(): allocation failure");
 
         return;
     }
 
-    int i = context.profiling_handler.depth - 1;
+    int i = (int) depth - 1;
 
     spx_php_current_function(&current_stack[i]);
 
@@ -493,7 +507,7 @@ static PHP_FUNCTION(spx_profiler_start)
         goto end;
     }
 
-    for (i = 0; i < context.profiling_handler.depth; i++) {
+    for (i = 0; i < (int) depth; i++) {
         context.profiling_handler.profiler->call_start(
             context.profiling_handler.profiler,
             &current_stack[i]
@@ -515,6 +529,16 @@ static PHP_FUNCTION(spx_profiler_stop)
     if (context.config.auto_start) {
         spx_php_log_notice("spx_profiler_stop(): automatic start is not disabled");
 
+        return;
+    }
+
+    if (
+        context.profiling_handler.profiler
+        && context.profiling_handler.fiber_ctx != spx_php_current_fiber_context()
+    ) {
+        /*
+            Another fiber/coroutine owns the active profiling span.
+        */
         return;
     }
 
@@ -576,6 +600,10 @@ static PHP_FUNCTION(spx_profiler_full_report_set_custom_metadata_str)
             "spx_profiler_full_report_set_custom_metadata_str(): profiling is not started"
         );
 
+        return;
+    }
+
+    if (context.profiling_handler.fiber_ctx != spx_php_current_fiber_context()) {
         return;
     }
 
@@ -736,7 +764,8 @@ static void profiling_handler_init(void)
     context.profiling_handler.metric_collector = NULL;
     context.profiling_handler.reporter = NULL;
     context.profiling_handler.profiler = NULL;
-    context.profiling_handler.depth = 0;
+    context.profiling_handler.fiber_ctx = NULL;
+    context.profiling_handler.paused = 0;
     context.profiling_handler.span_depth = 0;
 
     if (context.config.auto_start) {
@@ -832,6 +861,9 @@ static void profiling_handler_start(void)
         context.profiling_handler.profiler = sampling_profiler;
     }
 
+    context.profiling_handler.fiber_ctx = spx_php_current_fiber_context();
+    context.profiling_handler.paused = 0;
+
     return;
 
 error:
@@ -841,6 +873,11 @@ error:
 static void profiling_handler_stop(void)
 {
     spx_php_execution_finalize();
+
+    if (context.profiling_handler.paused && context.profiling_handler.metric_collector) {
+        spx_metric_collector_resume(context.profiling_handler.metric_collector);
+        context.profiling_handler.paused = 0;
+    }
 
     if (context.profiling_handler.profiler) {
         context.profiling_handler.profiler->finalize(context.profiling_handler.profiler);
@@ -853,10 +890,13 @@ static void profiling_handler_stop(void)
         context.profiling_handler.reporter = NULL;
     }
 
-    if (!context.profiling_handler.metric_collector) {
+    if (context.profiling_handler.metric_collector) {
         spx_metric_collector_destroy(context.profiling_handler.metric_collector);
         context.profiling_handler.metric_collector = NULL;
     }
+
+    context.profiling_handler.fiber_ctx = NULL;
+    context.profiling_handler.paused = 0;
 }
 
 static void profiling_handler_ex_set_context(void)
@@ -871,6 +911,11 @@ static void profiling_handler_ex_set_context(void)
         profiling_handler_ex_hook_before,
         profiling_handler_ex_hook_after,
         context.config.builtins
+    );
+
+    spx_php_execution_fiber_hook(
+        profiling_handler_fiber_switch,
+        profiling_handler_fiber_destroy
     );
 
     spx_resource_stats_init();
@@ -900,9 +945,7 @@ static void profiling_handler_ex_unset_context(void)
 
 static void profiling_handler_ex_hook_before(void)
 {
-    context.profiling_handler.depth++;
-
-    if (!context.profiling_handler.profiler) {
+    if (!context.profiling_handler.profiler || context.profiling_handler.paused) {
         return;
     }
 
@@ -922,9 +965,7 @@ static void profiling_handler_ex_hook_before(void)
 
 static void profiling_handler_ex_hook_after(void)
 {
-    context.profiling_handler.depth--;
-
-    if (!context.profiling_handler.profiler) {
+    if (!context.profiling_handler.profiler || context.profiling_handler.paused) {
         return;
     }
 
@@ -940,6 +981,51 @@ static void profiling_handler_ex_hook_after(void)
         profiling_handler_sig_terminate();
     }
 #endif
+
+    if (
+        !context.config.auto_start
+        && !spx_php_is_main_fiber()
+        && spx_php_current_traced_depth() == 1
+    ) {
+        context.profiling_handler.span_depth = 0;
+        profiling_handler_stop();
+    }
+}
+
+static void profiling_handler_fiber_switch(const void * from, const void * to)
+{
+    if (!context.profiling_handler.profiler) {
+        return;
+    }
+
+    if (
+        from == context.profiling_handler.fiber_ctx
+        && to != context.profiling_handler.fiber_ctx
+    ) {
+        context.profiling_handler.paused = 1;
+        if (context.profiling_handler.metric_collector) {
+            spx_metric_collector_suspend(context.profiling_handler.metric_collector);
+        }
+    } else if (
+        to == context.profiling_handler.fiber_ctx
+        && from != context.profiling_handler.fiber_ctx
+    ) {
+        if (context.profiling_handler.metric_collector) {
+            spx_metric_collector_resume(context.profiling_handler.metric_collector);
+        }
+        context.profiling_handler.paused = 0;
+    }
+}
+
+static void profiling_handler_fiber_destroy(const void * destroying)
+{
+    if (
+        context.profiling_handler.profiler
+        && destroying == context.profiling_handler.fiber_ctx
+    ) {
+        context.profiling_handler.span_depth = 0;
+        profiling_handler_stop();
+    }
 }
 
 #ifdef USE_SIGNAL
